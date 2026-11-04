@@ -26,16 +26,35 @@
 // Resultados internos: los valores negativos nunca se envian al ESP32.
 constexpr int NINGUNO = -1, INDETERMINADO = -2;
 constexpr int ROJO = 1, VERDE = 2, AZUL = 3, AMARILLO = 4;
-constexpr double FRACCION_MINIMA = 0.05;
+constexpr double FRACCION_MINIMA = 0.08;
 constexpr int SATURACION_MINIMA = 80, BRILLO_MINIMO = 50;
+// Azul y verde con criterios mas estrictos para no confundirlos con negro o sombras:
+// en pixeles oscuros el ruido del sensor genera saturacion alta y tonos falsos,
+// por eso se exige mas brillo, mas saturacion y que su canal (B o G) domine
+// claramente sobre los otros dos (en negro los tres canales son parecidos).
+constexpr int TONO_AZUL_MIN = 100, TONO_AZUL_MAX = 128;
+constexpr int SATURACION_MINIMA_AZUL = 110, BRILLO_MINIMO_AZUL = 80;
+constexpr int DOMINANCIA_AZUL = 40;  // B - max(G, R) minimo, de 0 a 255.
+// Verde calibrado para verdes oscuros/azulados (tipo cinta verde oscura):
+// G queda muy por encima de R y casi igual a B, por eso se separan
+// las dos condiciones. El negro no pasa: alli G no supera a R por 20.
+constexpr int TONO_VERDE_MIN = 35, TONO_VERDE_MAX = 99;   // Azul empieza en 100.
+constexpr int SATURACION_MINIMA_VERDE = 60, BRILLO_MINIMO_VERDE = 40;
+constexpr int VERDE_SOBRE_ROJO = 20; // G - R minimo.
+constexpr int VERDE_SOBRE_AZUL = -10; // G - B minimo: se permite B hasta 10 sobre G (verde azulado).
+// Limpieza de ruido: borra puntos sueltos de pocos pixeles en cada mascara.
+constexpr int TAMANO_LIMPIEZA = 5;   // Lado del nucleo en pixeles (impar).
+// Un color debe verse en estos cuadros seguidos antes de tomarse como valido.
+// Evita que un parpadeo de luz de un solo cuadro dispare una orden.
+constexpr int CUADROS_CONFIRMACION = 3;
 // Estos son codigos de ACCION, no resultados del detector.
 constexpr int INICIO = 0x00, FIN = 0xFF;
 constexpr int BIF_DERECHA = 0x04, BIF_IZQUIERDA = 0x05;
 constexpr const char* DISPOSITIVO_I2C = "/dev/i2c-1";
 constexpr int DIRECCION_ESP32 = 0x08;
-constexpr int ANCHO_CAPTURA = 640, ALTO_CAPTURA = 480;
-constexpr int CUADRO_PORCENTAJE = 90;
-constexpr int FPS_CAPTURA = 60; // Objetivo a validar en la camara real, no FPS garantizados.
+constexpr int ANCHO_CAPTURA = 820, ALTO_CAPTURA = 616;
+constexpr int CUADRO_PORCENTAJE = 80;
+constexpr int FPS_CAPTURA = 40; // Objetivo a validar en la camara real, no FPS garantizados.
 constexpr int INTERVALO_VISTA_MS = 333; // Aproximadamente 3 JPEG/s; priorizar deteccion.
 volatile std::sig_atomic_t terminar = 0;
 void solicitarSalida(int) { terminar = 1; }
@@ -58,14 +77,44 @@ int detectarColor(const cv::Mat& imagen, std::array<double, 4>& porcentajes) {
                 cv::Scalar(179, 255, 255), rojo2);
     cv::bitwise_or(rojo1, rojo2, rojo); //Or de los 2 rojos para unirlos en una sola mascara
 
-    cv::inRange(hsv, cv::Scalar(35, SATURACION_MINIMA, BRILLO_MINIMO),
-                cv::Scalar(85, 255, 255), verde);
-    cv::inRange(hsv, cv::Scalar(95, SATURACION_MINIMA, BRILLO_MINIMO),
-                cv::Scalar(130, 255, 255), azul);
+    std::vector<cv::Mat> canales;
+    cv::split(imagen, canales);                       // canales[0]=B, [1]=G, [2]=R
+    // Mascara donde el canal 'principal' supera al mayor de los otros dos por 'margen'.
+    // Mascara donde canal 'principal' - canal 'otro' >= margen (con signo, 16 bits).
+    auto supera = [&](int principal, int otro, int margen) {
+        cv::Mat diferencia, mascara;
+        cv::subtract(canales[principal], canales[otro], diferencia, cv::noArray(), CV_16S);
+        cv::compare(diferencia, margen, mascara, cv::CMP_GE);
+        return mascara;
+    };
+    // Mascara donde el canal 'principal' supera a los otros dos por 'margen'.
+    auto dominancia = [&](int principal, int otro1, int otro2, int margen) {
+        cv::Mat mascara;
+        cv::bitwise_and(supera(principal, otro1, margen), supera(principal, otro2, margen), mascara);
+        return mascara;
+    };
+
+    // Verde: rango HSV + G claramente sobre R y al menos igual a B.
+    cv::Mat verdeHSV, verdeBGR;
+    cv::inRange(hsv, cv::Scalar(TONO_VERDE_MIN, SATURACION_MINIMA_VERDE, BRILLO_MINIMO_VERDE),
+                cv::Scalar(TONO_VERDE_MAX, 255, 255), verdeHSV);
+    cv::bitwise_and(supera(1, 2, VERDE_SOBRE_ROJO), supera(1, 0, VERDE_SOBRE_AZUL), verdeBGR);
+    cv::bitwise_and(verdeHSV, verdeBGR, verde);
+    // Azul: rango HSV estricto + dominancia del canal B en BGR.
+    cv::Mat azulHSV;
+    cv::inRange(hsv, cv::Scalar(TONO_AZUL_MIN, SATURACION_MINIMA_AZUL, BRILLO_MINIMO_AZUL),
+                cv::Scalar(TONO_AZUL_MAX, 255, 255), azulHSV);
+    cv::bitwise_and(azulHSV, dominancia(0, 1, 2, DOMINANCIA_AZUL), azul);
     // Rango inicial de amarillo; calibrar con el material y luz de la pista.
     cv::inRange(hsv, cv::Scalar(20, SATURACION_MINIMA, BRILLO_MINIMO),
                 cv::Scalar(34, 255, 255), amarillo);
 
+    // Apertura morfologica: elimina puntos sueltos de ruido (tipicos en zonas
+    // oscuras) sin afectar las manchas grandes de color real.
+    const cv::Mat nucleo = cv::getStructuringElement(
+        cv::MORPH_ELLIPSE, cv::Size(TAMANO_LIMPIEZA, TAMANO_LIMPIEZA));
+    for (cv::Mat* m : {&rojo, &verde, &azul, &amarillo})
+        cv::morphologyEx(*m, *m, cv::MORPH_OPEN, nucleo);
 
 
     const double minimo = imagen.total() * FRACCION_MINIMA;
@@ -216,6 +265,8 @@ void CicloEjecucion(Estado& estado) {
     }
     cv::Mat imagen;
     int ultimoColor = -3; // Distinto de todos los resultados del detector.
+    // Filtro temporal: el color candidato debe repetirse CUADROS_CONFIRMACION veces.
+    int colorCandidato = NINGUNO, repeticiones = 0, colorEstable = NINGUNO;
     auto ultimaPublicacion = std::chrono::steady_clock::now() - std::chrono::seconds(1);
     auto inicioMedicion = std::chrono::steady_clock::now();
     unsigned framesProcesados = 0;
@@ -234,7 +285,16 @@ void CicloEjecucion(Estado& estado) {
         cv::Rect region((imagen.cols-anchoRegion)/2, (imagen.rows-altoRegion)/2,
                         anchoRegion, altoRegion);
         std::array<double, 4> porcentajes{};
-        const int color = detectarColor(imagen(region), porcentajes);
+        const int colorCuadro = detectarColor(imagen(region), porcentajes);
+        if (colorCuadro == colorCandidato) {
+            if (repeticiones < CUADROS_CONFIRMACION) ++repeticiones;
+        } else {
+            colorCandidato = colorCuadro;
+            repeticiones = 1;
+        }
+        // Mientras no se confirme el nuevo color, se mantiene el anterior estable.
+        if (repeticiones >= CUADROS_CONFIRMACION) colorEstable = colorCandidato;
+        const int color = colorEstable;
         // Dibujar DESPUES de detectar; no altera las mascaras ni el resultado.
         // Codificar fuera del mutex para no bloquear las solicitudes de control.
         std::string nuevoJpeg;
@@ -248,19 +308,26 @@ void CicloEjecucion(Estado& estado) {
             inicioMedicion=captura;framesProcesados=0;
         }
         if (captura - ultimaPublicacion >= std::chrono::milliseconds(INTERVALO_VISTA_MS)) {
-            cv::rectangle(imagen, region, cv::Scalar(0, 255, 255), 2);
-            cv::rectangle(imagen, cv::Rect(0, 0, imagen.cols, std::min(90, imagen.rows)),
+            // Escalar textos segun la resolucion (referencia: 480 lineas).
+            const double escala = imagen.rows / 480.0;
+            const int grosor = std::max(1, static_cast<int>(escala + 0.5));
+            auto py = [&](int y) { return static_cast<int>(y * escala); };
+            cv::rectangle(imagen, region, cv::Scalar(0, 255, 255), 2 * grosor);
+            cv::rectangle(imagen, cv::Rect(0, 0, imagen.cols, std::min(py(90), imagen.rows)),
                           cv::Scalar(0, 0, 0), cv::FILLED);
-            cv::putText(imagen, nombreColor(color), cv::Point(10, 25),
-                        cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(255, 255, 255), 1);
+            cv::putText(imagen, nombreColor(color), cv::Point(py(10), py(25)),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.65 * escala, cv::Scalar(255, 255, 255), grosor);
             std::ostringstream texto;
             texto << std::fixed << std::setprecision(1)
                   << "R " << porcentajes[0] << "%  V " << porcentajes[1]
                   << "%  A " << porcentajes[2] << "%  Amarillo " << porcentajes[3] << "%";
-            cv::putText(imagen, texto.str(), cv::Point(10, 50),
-                        cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(255, 255, 255), 1);
-            cv::putText(imagen, "Umbral: 8% de la region central", cv::Point(10, 75),
-                        cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(255, 255, 255), 1);
+            cv::putText(imagen, texto.str(), cv::Point(py(10), py(50)),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.5 * escala, cv::Scalar(255, 255, 255), grosor);
+            std::ostringstream umbral;
+            umbral << "Umbral: " << static_cast<int>(FRACCION_MINIMA * 100 + 0.5)
+                   << "% de la region central (" << CUADRO_PORCENTAJE << "%)";
+            cv::putText(imagen, umbral.str(), cv::Point(py(10), py(75)),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.5 * escala, cv::Scalar(255, 255, 255), grosor);
             std::vector<uchar> bytes;
             if (!cv::imencode(".jpg", imagen, bytes, {cv::IMWRITE_JPEG_QUALITY, 75}))
                 throw std::runtime_error("No se pudo codificar la vista de camara");
