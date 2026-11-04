@@ -13,16 +13,9 @@
 
 //LEDC
 #define LEDC_FRECUENCY 5000
-#define motor_pin_left 1
-#define motor_pin_right 2
-#define motor_IN1 42
-#define motor_IN2 41
-#define motor_IN3 47 
-#define motor_IN4 21
-#define motor_ldc_channel_1 LEDC_CHANNEL_0
-#define motor_ldc_channel_2 LEDC_CHANNEL_1
 
 adc_oneshot_unit_handle_t adc1_handle = NULL;
+adc_oneshot_unit_handle_t adc2_handle = NULL;
 
 void app_main(void)
 {
@@ -39,11 +32,18 @@ void app_main(void)
         .bitwidth = ADC_BITWIDTH_DEFAULT,
     };
 
-    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_CHANNEL_3, &adc1_chan_config));
     ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_CHANNEL_4, &adc1_chan_config));
-    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_CHANNEL_2, &adc1_chan_config));
-    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_CHANNEL_8, &adc1_chan_config));
-    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_CHANNEL_9, &adc1_chan_config));
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_CHANNEL_0, &adc1_chan_config));
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_CHANNEL_3, &adc1_chan_config));
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_CHANNEL_6, &adc1_chan_config));
+
+    // ADC2 canal 0 = GPIO4 (sensor R1)
+    adc_oneshot_unit_init_cfg_t adc2_config = {
+        .unit_id = ADC_UNIT_2,
+        .ulp_mode = ADC_ULP_MODE_DISABLE,
+    };
+    ESP_ERROR_CHECK(adc_oneshot_new_unit(&adc2_config, &adc2_handle));
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc2_handle, ADC_CHANNEL_0, &adc1_chan_config));
 
     /*------------------END CONFIGURE ADC-------------------*/
 

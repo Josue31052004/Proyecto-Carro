@@ -8,8 +8,8 @@
 #include "driver/i2c_slave.h"
 
 //I2C
-#define I2C_SLAVE_SCL_IO      18
-#define I2C_SLAVE_SDA_IO      17
+#define I2C_SLAVE_SCL_IO      22
+#define I2C_SLAVE_SDA_IO      23
 #define I2C_SLAVE_PORT        I2C_NUM_0
 #define I2C_SLAVE_ADDR        0x08
 #define I2C_COLA_LEN          16

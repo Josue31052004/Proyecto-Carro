@@ -11,11 +11,13 @@
 #include "esp_log.h"
 #include "esp_adc/adc_oneshot.h"
 #include "driver/i2c_slave.h"
+#include "driver/ledc.h"
 #include "freertos/queue.h"
 
 
 
 extern adc_oneshot_unit_handle_t adc1_handle;
+extern adc_oneshot_unit_handle_t adc2_handle;  // ADC2 no funciona si se activa el WiFi
 
 
 
@@ -39,6 +41,16 @@ extern app_context_t context;
 
 
 //MOTORES
+// pines definidos solo aqui para que main.c y motor.c no se desincronicen
+#define motor_pin_left 25
+#define motor_pin_right 26
+#define motor_IN1 13  // IN1/IN2: rueda derecha
+#define motor_IN2 27
+#define motor_IN3 15  // IN3/IN4: rueda izquierda
+#define motor_IN4 14
+#define motor_ldc_channel_1 LEDC_CHANNEL_0
+#define motor_ldc_channel_2 LEDC_CHANNEL_1
+
 typedef enum {
     MOTOR_ADELANTE,
     MOTOR_ATRAS,
@@ -54,6 +66,7 @@ void motor_set(float u);
 void motor_set_direccion(motor_direccion_t direccion);
 void motor_brake(void);
 void motor_set_velocidad_rapida(bool rapida);
+void motor_set_reversa(float error);
 
 void communication_init(void);
 bool communication_recibir_codigo(uint8_t *codigo);
