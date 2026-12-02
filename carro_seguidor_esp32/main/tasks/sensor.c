@@ -5,7 +5,7 @@
 #include "esp_log.h"
 #include "car.h"
 
-#define kp 200
+#define kp 180
 #define ki 0.0
 #define kd 120
 
@@ -14,18 +14,27 @@
 #define error_perdido 3.0f  // error cuando ningun sensor ve la linea
 #define D_WINDOW 10     // la derivada compara contra el error de hace N ciclos (10 * 2ms = 20ms); 1 = derivada normal
 
-#define umbralr2 1000
-#define umbralr1 1000
-#define umbralc 1000
-#define umbral1 1000
-#define umbral2 1000
+#define umbralr2 1300
+#define umbralr1 1300
+#define umbralc 1300
+#define umbral1 1300
+#define umbral2 1300
 #define MUESTRAS_ADC 4    // lecturas promediadas por sensor en cada ciclo
 
 #define TIEMPO_FRENADO_MS 10000     // accion frenar: 10 s detenido
 #define TIEMPO_RETROCESO_MS 3000    // accion retroceder: 3 s en reversa
+#define TIEMPO_PAUSA_REVERSA_MS 200 // freno antes de la reversa para que el carro se detenga y la rueda loca se acomode
+#define TIEMPO_VELOCIDAD_MS 2000    // la velocidad rapida solo dura 2 s y luego regresa a la normal
+#define TIEMPO_ARRANQUE_MS 400      // duracion total del empujon de arranque: 200 ms de rampa (en motor.c) + 200 ms arriba
+                                    // (Inicio, fin de frenado, inicio y fin de reversa)
 #define TIEMPO_BIFURCACION_MS 1500  // tiempo que se sigue el ramal elegido despues del aviso de bifurcacion
-#define UMBRAL_BIFURCACION 300      // umbral de los sensores del lado elegido mientras dura la bifurcacion
-#define CICLOS_RAMAL_TOMADO 25      // ciclos viendo una sola linea despues de la Y para dar el ramal por tomado (25 * 2ms = 50ms)
+#define UMBRAL_BIFURCACION 1300     // umbral de los sensores del lado elegido mientras dura la bifurcacion
+                                    // (antes 300: sobre el parche de color antes de la Y los sensores del lado
+                                    // elegido leian el color como linea y el carro giraba antes de tiempo;
+                                    // igual a los umbrales normales = desactivado. Si se baja, que quede por
+                                    // encima de lo que leen R1/R2/L1/L2 sobre el color)
+#define CICLOS_RAMAL_TOMADO 25      // ciclos viendo solo el ramal elegido despues de la Y para darlo por tomado (25 * 2ms = 50ms)
+#define CICLOS_Y_ABIERTA 5          // ciclos seguidos viendo los dos ramales para dar la Y por abierta (5 * 2ms = 10ms)
 
 typedef enum {
     ESTADO_DETENIDO,
@@ -55,10 +64,16 @@ float u = 0.0f;
 static estado_carro_t estado = ESTADO_DETENIDO;
 static TickType_t accion_inicio = 0;      // tick en que empezo el frenado o el retroceso
 static bool velocidad_rapida = false;
+static TickType_t velocidad_inicio = 0;   // tick en que se activo la velocidad rapida
+static bool arranque_activo = false;      // empujon de arranque en curso
+static TickType_t arranque_inicio = 0;    // tick en que empezo el empujon de arranque
+static bool reversa_arrancada = false;    // ya termino la pausa y empezo a retroceder
 static int bifurcacion_lado = 0;          // 1 derecha, -1 izquierda, 0 sin bifurcacion activa
 static TickType_t bifurcacion_inicio = 0;
 static bool bifurcacion_abierta = false;  // ya se vieron los dos ramales separados
-static int ciclos_un_ramal = 0;           // ciclos seguidos viendo una sola linea despues de abrirse la Y
+static int ciclos_un_ramal = 0;           // ciclos viendo solo el ramal elegido despues de abrirse la Y
+static int ciclos_dos_grupos = 0;         // ciclos seguidos viendo los dos ramales separados
+static float pos_ramal = 0.0f;            // ultima posicion donde se vio el ramal elegido
 
 static float last_position = 0.0f;  // ultima posicion donde un sensor vio la linea
 static float error_hist[D_WINDOW] = {0};  // errores de los ultimos D_WINDOW ciclos para la derivada
@@ -142,6 +157,13 @@ static void set_velocidad(bool rapida){
     motor_set_velocidad_rapida(rapida);
 }
 
+// empujon de arranque: cada vez que el carro empieza a avanzar desde parado o desde reversa
+static void iniciar_arranque(TickType_t ahora){
+    arranque_activo = true;
+    arranque_inicio = ahora;
+    motor_set_arranque(true);
+}
+
 static void procesar_codigo(uint8_t codigo, TickType_t ahora){
     // Fin se obedece siempre; Inicio solo si esta detenido; las acciones solo mientras va siguiendo la linea
     estado_carro_t estado_previo = estado;
@@ -156,6 +178,7 @@ static void procesar_codigo(uint8_t codigo, TickType_t ahora){
                 bifurcacion_lado = 0;
                 set_velocidad(false);
                 estado = ESTADO_SIGUIENDO;
+                iniciar_arranque(ahora);
             }
             else{
                 aceptado = false;
@@ -179,6 +202,7 @@ static void procesar_codigo(uint8_t codigo, TickType_t ahora){
             if(estado == ESTADO_SIGUIENDO){
                 set_velocidad(false);
                 last_position = 0.0f;  // la reversa arranca recta aunque sobre el color no se vea la linea
+                reversa_arrancada = false;
                 estado = ESTADO_RETROCEDIENDO;
                 accion_inicio = ahora;
             }
@@ -189,6 +213,7 @@ static void procesar_codigo(uint8_t codigo, TickType_t ahora){
         case CODIGO_VELOCIDAD:
             if(estado == ESTADO_SIGUIENDO){
                 set_velocidad(true);
+                velocidad_inicio = ahora;  // si llega otra vez VELOCIDAD, se reinician los 2 s
             }
             else{
                 aceptado = false;
@@ -201,6 +226,8 @@ static void procesar_codigo(uint8_t codigo, TickType_t ahora){
                 bifurcacion_inicio = ahora;
                 bifurcacion_abierta = false;
                 ciclos_un_ramal = 0;
+                ciclos_dos_grupos = 0;
+                pos_ramal = 0.0f;
             }
             else{
                 aceptado = false;
@@ -231,6 +258,15 @@ void pid_sensor_control(void *pvParameters)
         uint8_t codigo;
         while(communication_recibir_codigo(&codigo)){
             procesar_codigo(codigo, ahora);
+        }
+
+        if(velocidad_rapida && (ahora - velocidad_inicio) >= pdMS_TO_TICKS(TIEMPO_VELOCIDAD_MS)){
+            set_velocidad(false);  // ya pasaron los 2 s de velocidad rapida
+        }
+
+        if(arranque_activo && (ahora - arranque_inicio) >= pdMS_TO_TICKS(TIEMPO_ARRANQUE_MS)){
+            arranque_activo = false;
+            motor_set_arranque(false);  // termina el empujon, regresa a la velocidad normal
         }
 
         sensor_r2 = leer_sensor(adc1_handle, ADC_CHANNEL_6);
@@ -264,26 +300,56 @@ void pid_sensor_control(void *pvParameters)
 
         int d[5] = {digital_l2, digital_l1, digital_c, digital_r1, digital_r2};
         int grupos = contar_grupos(d);
+        float pos_promedio = suma_sensores > 0 ?
+            (digital_l2*-2.0f + digital_l1*-1.0f + digital_c*0.0f + digital_r1*1.0f + digital_r2*2.0f) / (float)suma_sensores : 0.0f;
+        bool otro_ramal = false;  // solo se ve el ramal que NO se eligio (el elegido salio por fuera)
 
         if(bifurcacion_lado != 0){
             if(grupos >= 2){
-                bifurcacion_abierta = true;
+                // la Y se da por abierta solo si se ven los dos ramales varios ciclos seguidos,
+                // asi un parpadeo antes de que se separen no la abre antes de tiempo
+                if(++ciclos_dos_grupos >= CICLOS_Y_ABIERTA){
+                    bifurcacion_abierta = true;
+                }
                 ciclos_un_ramal = 0;
             }
-            else if(bifurcacion_abierta && ++ciclos_un_ramal >= CICLOS_RAMAL_TOMADO){
-                // despues de la Y ya solo se ve el ramal elegido: volver al seguimiento normal
-                bifurcacion_lado = 0;
-                ESP_LOGI("I2C", "Ramal tomado, fin de la bifurcacion");
+            else{
+                ciclos_dos_grupos = 0;
+                if(bifurcacion_abierta && grupos == 1){
+                    if(bifurcacion_lado*(pos_promedio - pos_ramal) < -1.0f){
+                        // la linea que queda esta lejos del ramal elegido, hacia el lado contrario:
+                        // es el otro ramal, el elegido salio por fuera
+                        otro_ramal = true;
+                        ciclos_un_ramal = 0;
+                    }
+                    else{
+                        // la linea que queda es el ramal elegido: seguirle la pista
+                        pos_ramal = pos_promedio;
+                        if(++ciclos_un_ramal >= CICLOS_RAMAL_TOMADO){
+                            // despues de la Y ya solo se ve el ramal elegido: volver al seguimiento normal
+                            bifurcacion_lado = 0;
+                            ESP_LOGI("I2C", "Ramal tomado, fin de la bifurcacion");
+                        }
+                    }
+                }
+                // sin linea (grupos == 0) no cuenta como ramal tomado
             }
         }
 
-        if(suma_sensores > 0){
-            if(bifurcacion_lado != 0 && grupos >= 2){
+        if(otro_ramal){
+            // girar fuerte hacia el lado elegido para volver a encontrar su ramal
+            error = bifurcacion_lado > 0 ? error_perdido : -error_perdido;
+            last_position = bifurcacion_lado*2.0f;  // si se pierde todo, sigue girando hacia ese lado
+        }
+        else if(suma_sensores > 0){
+            if(bifurcacion_lado != 0 && bifurcacion_abierta && grupos >= 2){
                 // en la Y se ven los dos ramales: seguir solo el del lado elegido
+                // (solo cuando la Y ya esta abierta, para que un parpadeo antes de la Y no haga girar)
                 position = posicion_lado(d, bifurcacion_lado);
+                pos_ramal = position;
             }
             else{
-                position = (digital_l2*-2.0f + digital_l1*-1.0f + digital_c*0.0f + digital_r1*1.0f + digital_r2*2.0f) / (float)suma_sensores;
+                position = pos_promedio;
             }
             error = position - 0.0f;
             last_position = position;
@@ -317,14 +383,27 @@ void pid_sensor_control(void *pvParameters)
                 motor_brake();
                 if((ahora - accion_inicio) >= pdMS_TO_TICKS(TIEMPO_FRENADO_MS)){
                     estado = ESTADO_SIGUIENDO;
+                    iniciar_arranque(ahora);
                     ESP_LOGI("I2C", "Fin del frenado -> SIGUIENDO");
                 }
                 break;
             case ESTADO_RETROCEDIENDO:
-                // en reversa no se usa el PID: cada rueda se ajusta directo con el error
-                motor_set_reversa(error);
-                if((ahora - accion_inicio) >= pdMS_TO_TICKS(TIEMPO_RETROCESO_MS)){
+                // primero un freno corto para no pasar de adelante a atras de golpe,
+                // luego la reversa con su propio control (motor_set_reversa)
+                if((ahora - accion_inicio) < pdMS_TO_TICKS(TIEMPO_PAUSA_REVERSA_MS)){
+                    motor_brake();
+                }
+                else{
+                    if(!reversa_arrancada){
+                        // primer ciclo de reversa despues de la pausa: empujon de arranque
+                        reversa_arrancada = true;
+                        iniciar_arranque(ahora);
+                    }
+                    motor_set_reversa(error);
+                }
+                if((ahora - accion_inicio) >= pdMS_TO_TICKS(TIEMPO_PAUSA_REVERSA_MS + TIEMPO_RETROCESO_MS)){
                     estado = ESTADO_SIGUIENDO;
+                    iniciar_arranque(ahora);
                     ESP_LOGI("I2C", "Fin del retroceso -> SIGUIENDO");
                 }
                 break;

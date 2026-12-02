@@ -67,6 +67,7 @@ void motor_set_direccion(motor_direccion_t direccion);
 void motor_brake(void);
 void motor_set_velocidad_rapida(bool rapida);
 void motor_set_reversa(float error);
+void motor_set_arranque(bool activo);
 
 void communication_init(void);
 bool communication_recibir_codigo(uint8_t *codigo);
