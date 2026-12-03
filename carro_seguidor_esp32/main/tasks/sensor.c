@@ -23,7 +23,7 @@
 
 #define TIEMPO_FRENADO_MS 10000     // accion frenar: 10 s detenido
 #define TIEMPO_RETROCESO_MS 3000    // accion retroceder: 3 s en reversa
-#define TIEMPO_PAUSA_REVERSA_MS 200 // freno antes de la reversa para que el carro se detenga y la rueda loca se acomode
+#define TIEMPO_PAUSA_REVERSA_MS 350 // freno antes de la reversa para que el carro se detenga y la rueda loca se acomode
 #define TIEMPO_VELOCIDAD_MS 2000    // la velocidad rapida solo dura 2 s y luego regresa a la normal
 #define TIEMPO_ARRANQUE_MS 400      // duracion total del empujon de arranque: 200 ms de rampa (en motor.c) + 200 ms arriba
                                     // (Inicio, fin de frenado, inicio y fin de reversa)

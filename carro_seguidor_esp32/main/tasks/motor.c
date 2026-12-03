@@ -23,11 +23,11 @@
 // la proporcional sola es inestable y hace que el carro oscile cada vez mas y se vaya a un lado.
 // Por eso en reversa la que manda es la derivada (el angulo del carro respecto a la linea)
 // y la proporcional es muy pequena.
-#define base_speed_reversa 580    // velocidad de las dos ruedas con la linea centrada
-#define ganancia_reversa 7          // P en reversa (antes 50); subir de 1 en 1 si tarda mucho en centrarse
-#define ganancia_reversa_d 300      // D en reversa; bajarla si en reversa vibra/zigzaguea rapido
-#define D_WINDOW_REVERSA 10         // la derivada compara contra el error de hace N llamadas (10 * 2ms = 20ms)
-#define ajuste_reversa -10            // compensa motores desiguales en reversa (ver motor_set_reversa)
+#define base_speed_reversa 550    // velocidad de las dos ruedas con la linea centrada
+#define ganancia_reversa 2          // P en reversa
+#define ganancia_reversa_d 150      // D en reversa
+#define D_WINDOW_REVERSA 25         // 25 * 2ms = 50ms        // la derivada compara contra el error de hace N llamadas (10 * 2ms = 20ms)
+#define ajuste_reversa -10           // compensa motores desiguales en reversa (ver motor_set_reversa)
 #define min_speed_reversa 500       // ninguna rueda baja de aqui en reversa, para que siempre se mueva
 #define base_speed_arranque_reversa 750  // velocidad base maxima del empujon al empezar a retroceder
 #define inicio_rampa_reversa 500    // velocidad base con la que empieza la rampa de reversa
